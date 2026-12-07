@@ -505,7 +505,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     ergebnis ?: emptyList()
                 }
-                val erkannt = korrekturenAnwenden(roh, kontext.korrekturen)
+                // Korrekturen anwenden und Doppelte zusammenführen (auch solche, die erst durch eine
+                // Korrektur entstehen, z. B. „Gern“ → „Germ“, wenn „Germ“ schon gelesen wurde)
+                val erkannt = entdoppeln(korrekturenAnwenden(roh, kontext.korrekturen))
                 scan = if (erkannt.isEmpty()) {
                     ScanState.Fehler("Auf dem Bild wurde kein Text gefunden. Achte auf gutes Licht und fotografier den Zettel möglichst gerade von oben.")
                 } else {

@@ -41,7 +41,7 @@ object Groq {
             alle += lesen(gruppe, apiKey, modell, teil, melden, leerErlaubt = gruppen.size > 1, kontext = kontext)
         }
         melden(Phase("Liste wird erstellt …", 0.97f, 1f, 1f))
-        val ergebnis = alle.distinctBy { it.name.lowercase() }
+        val ergebnis = entdoppeln(alle)
         if (ergebnis.isEmpty()) {
             throw KeineEintraegeException("Auf dem Foto wurden keine Einträge gefunden. Achte auf gutes Licht und fotografier den Zettel möglichst gerade von oben.")
         }

@@ -82,6 +82,7 @@ object Gemini {
 $start Sprache meist Deutsch, evtl. österreichisch.
 Lies JEDEN Eintrag. Regeln:
 - Ein Artikel pro Eintrag; steht "Äpfel + Birnen" auf einer Zeile, mach zwei Artikel daraus.
+- Jeder Eintrag des Zettels genau EINMAL in der Antwort: keine Varianten oder alternativen Lesarten desselben Wortes als eigene Einträge, und keine Artikel aus den Wortlisten unten, die nicht auf dem Zettel stehen.
 - Schau dir jedes Wort Buchstabe für Buchstabe an. Schreib im Feld "gelesen" WÖRTLICH ab, was in der Zeile steht (inkl. Abkürzungen und Menge), erst danach im Feld "name" die korrigierte Form.
 - Korrigiere Rechtschreibung, schreib eindeutige Abkürzungen aus, Nomen groß. Erfinde keine Artikel, die nicht dastehen.
 - Handschrift ist oft unordentlich: Ergibt ein Wort keinen Sinn, wähle das ähnlich aussehende Lebensmittel bzw. Haushaltsprodukt, das am besten passt (z. B. "Gern" → "Germ", "Toplen" → "Topfen").
@@ -368,7 +369,7 @@ object OfflineLeser {
                     }
                 }
             }
-            return out.distinctBy { it.name.lowercase() }
+            return entdoppeln(out)
         } finally {
             recognizer.close()
         }
