@@ -72,6 +72,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // Offline-Texterkennung (läuft komplett am Handy, kein Konto nötig)
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    // Dokumentenscanner (zuschneiden, entzerren, aufhellen) über die Google-Play-Dienste
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // Screenshot-Test (läuft im Emulator auf GitHub, siehe .github/workflows/screenshots.yml)

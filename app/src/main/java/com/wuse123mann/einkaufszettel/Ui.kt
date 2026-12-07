@@ -1,6 +1,13 @@
 package com.wuse123mann.einkaufszettel
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.activity.result.IntentSenderRequest
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -107,6 +114,41 @@ fun ListScreen(vm: MainViewModel, onSettings: () -> Unit) {
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_BILDER)) { uris ->
         vm.startScan(uris)
     }
+    // Googles Dokumentenscanner: erkennt den Zettel, schneidet zu, entzerrt und hellt auf
+    val dokScan = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        if (r.resultCode == Activity.RESULT_OK) {
+            val uris = GmsDocumentScanningResult.fromActivityResultIntent(r.data)?.pages?.map { it.imageUri }.orEmpty()
+            vm.startScan(uris)
+        }
+    }
+
+    fun kameraNormal() {
+        val u = vm.newPhotoUri()
+        pendingPhoto = u
+        try {
+            takePicture.launch(u)
+        } catch (e: ActivityNotFoundException) {
+            vm.meldung = "Keine Kamera-App gefunden"
+        }
+    }
+
+    fun fotografieren() {
+        val act = context.findActivity()
+        if (!vm.dokumentenscanner || act == null) { kameraNormal(); return }
+        val optionen = GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true)
+            .setPageLimit(MAX_BILDER)
+            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .build()
+        try {
+            GmsDocumentScanning.getClient(optionen).getStartScanIntent(act)
+                .addOnSuccessListener { sender -> dokScan.launch(IntentSenderRequest.Builder(sender).build()) }
+                .addOnFailureListener { kameraNormal() }   // z. B. ohne Google-Play-Dienste
+        } catch (e: Exception) {
+            kameraNormal()
+        }
+    }
 
     LaunchedEffect(vm.meldung) {
         val m = vm.meldung ?: return@LaunchedEffect
@@ -203,15 +245,7 @@ fun ListScreen(vm: MainViewModel, onSettings: () -> Unit) {
             item(key = "knoepfe") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = {
-                            val u = vm.newPhotoUri()
-                            pendingPhoto = u
-                            try {
-                                takePicture.launch(u)
-                            } catch (e: ActivityNotFoundException) {
-                                vm.meldung = "Keine Kamera-App gefunden"
-                            }
-                        },
+                        onClick = { fotografieren() },
                         modifier = Modifier.weight(1f).height(54.dp),
                         shape = RoundedCornerShape(14.dp),
                     ) {
@@ -992,6 +1026,16 @@ private fun ReviewZeile(r: ReviewItem, vm: MainViewModel) {
             modifier = Modifier.width(96.dp),
         )
     }
+    // Was wörtlich auf dem Zettel stand – hilft beim Korrigieren schwer lesbarer Einträge
+    val wortlaut = r.gelesen.trim()
+    if (wortlaut.isNotEmpty() && !wortlaut.contains(r.name.trim(), ignoreCase = true)) {
+        Text(
+            "Auf dem Zettel: „$wortlaut“",
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+            modifier = Modifier.padding(start = 48.dp, bottom = 4.dp).alpha(if (r.on) 1f else 0.45f),
+        )
+    }
 }
 
 @Composable
@@ -1064,6 +1108,42 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
             )
+
+            Spacer(Modifier.height(16.dp))
+            Text("Lesemodus", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Karte {
+                DienstOption("Schnell", "Ein Dienst liest direkt – meist in wenigen Sekunden.", !vm.genau) { vm.updateGenau(false) }
+                HorizontalDivider(color = cs.outlineVariant)
+                DienstOption(
+                    "Genau",
+                    "Die KI liest sorgfältiger. Mit Groq- und Gemini-Schlüssel lesen beide gleichzeitig und werden abgeglichen – Abweichungen sind gelb markiert. Dauert länger.",
+                    vm.genau,
+                ) { vm.updateGenau(true) }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Dokumentenscanner", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Beim Fotografieren erkennt Googles Scanner den Zettel, schneidet ihn zu, entzerrt und hellt ihn auf – das verbessert die Erkennung deutlich.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = vm.dokumentenscanner, onCheckedChange = { vm.updateDokumentenscanner(it) })
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "Die App lernt mit: Artikel, die du oft kaufst, und Wörter, die du in der Prüfansicht korrigierst (z. B. „Gern“ → „Germ“), werden beim nächsten Scan berücksichtigt." +
+                    if (vm.anzahlKorrekturen > 0) " Bisher ${vm.anzahlKorrekturen} Korrektur(en) gemerkt." else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+            )
+            TextButton(onClick = { vm.gelerntesVergessen() }) { Text("Gelerntes vergessen") }
 
             // ---------- Groq ----------
             Spacer(Modifier.height(24.dp))
@@ -1323,4 +1403,15 @@ private fun Schritt(nummer: String, text: String) {
         Spacer(Modifier.width(10.dp))
         Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
     }
+}
+
+
+/** Die Activity hinter einem Compose-Context (für den Dokumentenscanner). */
+private fun Context.findActivity(): Activity? {
+    var c: Context? = this
+    while (c is ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return null
 }

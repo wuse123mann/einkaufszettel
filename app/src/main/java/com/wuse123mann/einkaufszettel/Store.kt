@@ -75,6 +75,36 @@ class Store(context: Context) {
         set(v) = prefs.edit().putString("reihenfolge", org.json.JSONArray(v).toString()).apply()
 
     /** Vom Nutzer festgelegte Abteilungen: Artikelname (klein) → Abteilung. */
+    /** Lesemodus „Genau“: KI denkt nach, beide Dienste werden abgeglichen. */
+    var genau: Boolean
+        get() = prefs.getBoolean("genau", false)
+        set(v) = prefs.edit().putBoolean("genau", v).apply()
+
+    /** Fotos über Googles Dokumentenscanner (zuschneiden, entzerren, aufhellen). */
+    var dokumentenscanner: Boolean
+        get() = prefs.getBoolean("dokumentenscanner", true)
+        set(v) = prefs.edit().putBoolean("dokumentenscanner", v).apply()
+
+    /** Wie oft ein Artikel schon übernommen wurde (Schreibweise → Anzahl). */
+    var wortschatz: Map<String, Int>
+        get() = try {
+            val o = org.json.JSONObject(prefs.getString("wortschatz", null) ?: "{}")
+            o.keys().asSequence().associateWith { o.getInt(it) }
+        } catch (e: Exception) {
+            emptyMap()
+        }
+        set(v) = prefs.edit().putString("wortschatz", org.json.JSONObject(v).toString()).apply()
+
+    /** Vom Nutzer korrigierte Lesungen: falsch gelesen (klein) → richtig. */
+    var korrekturen: Map<String, String>
+        get() = try {
+            val o = org.json.JSONObject(prefs.getString("korrekturen", null) ?: "{}")
+            o.keys().asSequence().associateWith { o.getString(it) }
+        } catch (e: Exception) {
+            emptyMap()
+        }
+        set(v) = prefs.edit().putString("korrekturen", org.json.JSONObject(v).toString()).apply()
+
     var preiseAn: Boolean
         get() = prefs.getBoolean("preiseAn", true)
         set(v) = prefs.edit().putBoolean("preiseAn", v).apply()

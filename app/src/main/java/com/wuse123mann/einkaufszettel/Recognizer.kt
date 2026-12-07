@@ -19,7 +19,14 @@ import java.net.URLEncoder
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-data class Erkannt(val name: String, val menge: String, val kat: String, val unsicher: Boolean)
+data class Erkannt(
+    val name: String,
+    val menge: String,
+    val kat: String,
+    val unsicher: Boolean,
+    /** Was wörtlich auf dem Zettel steht (vor der Korrektur durch die KI). */
+    val gelesen: String = "",
+)
 
 open class RecognitionException(message: String) : Exception(message)
 
@@ -66,7 +73,7 @@ object Bilder {
 object Gemini {
     private const val FALLBACK_MODELL = "gemini-flash-lite-latest"
 
-    internal fun prompt(anzahl: Int): String {
+    internal fun prompt(anzahl: Int, kontext: Lesekontext = Lesekontext()): String {
         val start = if (anzahl > 1)
             "Du bekommst $anzahl Bilder. Sie zeigen zusammen eine handgeschriebene Einkaufsliste (evtl. mehrere Zettel oder Seiten). " +
                 "Fasse alle Einträge zu EINER Liste zusammen; steht derselbe Artikel doppelt drauf, nimm ihn nur einmal."
@@ -75,14 +82,24 @@ object Gemini {
 $start Sprache meist Deutsch, evtl. österreichisch.
 Lies JEDEN Eintrag. Regeln:
 - Ein Artikel pro Eintrag; steht "Äpfel + Birnen" auf einer Zeile, mach zwei Artikel daraus.
-- Korrigiere Rechtschreibung, schreib eindeutige Abkürzungen aus, Nomen groß.
+- Schau dir jedes Wort Buchstabe für Buchstabe an. Schreib im Feld "gelesen" WÖRTLICH ab, was in der Zeile steht (inkl. Abkürzungen und Menge), erst danach im Feld "name" die korrigierte Form.
+- Korrigiere Rechtschreibung, schreib eindeutige Abkürzungen aus, Nomen groß. Erfinde keine Artikel, die nicht dastehen.
+- Handschrift ist oft unordentlich: Ergibt ein Wort keinen Sinn, wähle das ähnlich aussehende Lebensmittel bzw. Haushaltsprodukt, das am besten passt (z. B. "Gern" → "Germ", "Toplen" → "Topfen").
+- Typische österreichische Wörter: ${OESTERREICHISCHE_WOERTER.joinToString(", ")}.${
+            if (kontext.wortschatz.isEmpty()) "" else
+                "\n- Diese Artikel stehen in diesem Haushalt oft auf der Liste – sieht ein Eintrag ähnlich aus, ist meist einer davon gemeint (in dieser Schreibweise): ${kontext.wortschatz.joinToString(", ")}."
+        }${
+            if (kontext.korrekturen.isEmpty()) "" else
+                "\n- Früher falsch gelesen und vom Nutzer korrigiert: " +
+                    kontext.korrekturen.entries.take(40).joinToString(", ") { "\"${it.key}\" → \"${it.value}\"" } + "."
+        }
 - Mengenangaben (z. B. "2x", "500 g", "1 l", "3 Stk") gehören ins Feld "menge", nicht in den Namen. Keine Menge -> "".
 - Durchgestrichene Einträge weglassen. Überschriften, Datum oder Kritzeleien ignorieren.
 - Ordne jeden Artikel genau einer Kategorie zu: ${KAT_NAMEN.joinToString(", ")}.
 - Wenn ein Wort schwer lesbar ist: beste Vermutung als Name und "unsicher": true.
 - Ist keine Einkaufsliste erkennbar, gib {"items":[],"hinweis":"<kurzer Grund>"} zurück.
 Antworte NUR mit JSON in genau diesem Format:
-{"items":[{"name":"Milch","menge":"2 l","kategorie":"Milch & Käse","unsicher":false}]}
+{"items":[{"gelesen":"2l Milch","name":"Milch","menge":"2 l","kategorie":"Milch & Käse","unsicher":false}]}
 """.trim()
     }
 
@@ -91,12 +108,13 @@ Antworte NUR mit JSON in genau diesem Format:
         apiKey: String,
         modell: String,
         melden: (Phase) -> Unit = {},
+        kontext: Lesekontext = Lesekontext(),
     ): List<Erkannt> = withContext(Dispatchers.IO) {
-        val parts = JSONArray().put(JSONObject().put("text", prompt(bitmaps.size)))
+        val parts = JSONArray().put(JSONObject().put("text", prompt(bitmaps.size, kontext)))
         bitmaps.forEachIndexed { i, bmp ->
             melden(Phase("Bild wird vorbereitet …", 0.05f, 0.12f, i.toFloat() / bitmaps.size))
             val out = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
             parts.put(
                 JSONObject().put(
                     "inline_data",
@@ -114,7 +132,8 @@ Antworte NUR mit JSON in genau diesem Format:
                 .put("generationConfig", cfg)
                 .toString()
         }
-        val antwort = anfrage(body(true), body(false), apiKey, modell, melden)
+        // Modus „Genau“: die KI darf ausführlich nachdenken (langsamer, liest aber sorgfältiger)
+        val antwort = anfrage(body(!kontext.genau), body(false), apiKey, modell, melden)
         melden(Phase("Liste wird erstellt …", 0.97f, 1f, 1f))
         parseItems(antwort)
     }
@@ -316,6 +335,7 @@ Antworte NUR mit JSON in genau diesem Format:
                 menge = o.optString("menge").trim().take(30),
                 kat = if (kat in KAT_NAMEN) kat else guessKat(name),
                 unsicher = o.optBoolean("unsicher"),
+                gelesen = o.optString("gelesen").trim().take(80),
             )
         }
         return out

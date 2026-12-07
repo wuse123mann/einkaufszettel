@@ -32,12 +32,13 @@ object Groq {
         apiKey: String,
         modell: String,
         melden: (Phase) -> Unit = {},
+        kontext: Lesekontext = Lesekontext(),
     ): List<Erkannt> = withContext(Dispatchers.IO) {
         val gruppen = bitmaps.chunked(BILDER_PRO_ANFRAGE)
         val alle = ArrayList<Erkannt>()
         gruppen.forEachIndexed { gi, gruppe ->
             val teil = if (gruppen.size > 1) " (Teil ${gi + 1}/${gruppen.size})" else ""
-            alle += lesen(gruppe, apiKey, modell, teil, melden, leerErlaubt = gruppen.size > 1)
+            alle += lesen(gruppe, apiKey, modell, teil, melden, leerErlaubt = gruppen.size > 1, kontext = kontext)
         }
         melden(Phase("Liste wird erstellt …", 0.97f, 1f, 1f))
         val ergebnis = alle.distinctBy { it.name.lowercase() }
@@ -54,12 +55,14 @@ object Groq {
         teil: String,
         melden: (Phase) -> Unit,
         leerErlaubt: Boolean,
+        kontext: Lesekontext,
     ): List<Erkannt> {
-        val content = JSONArray().put(JSONObject().put("type", "text").put("text", Gemini.prompt(bitmaps.size)))
+        val content = JSONArray().put(JSONObject().put("type", "text").put("text", Gemini.prompt(bitmaps.size, kontext)))
         bitmaps.forEachIndexed { i, bmp ->
             melden(Phase("Bild wird vorbereitet$teil …", 0.05f, 0.12f, i.toFloat() / bitmaps.size))
             val out = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            // Groq begrenzt die Bildgröße pro Anfrage – 1600 px reichen für Handschrift
+            verkleinert(bmp, 1600).compress(Bitmap.CompressFormat.JPEG, 85, out)
             val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
             content.put(
                 JSONObject().put("type", "image_url")
@@ -83,7 +86,7 @@ object Groq {
         var erstes = true
         for (m in modelle) {
             var versuch = 0
-            var ohneNachdenken = true
+            var ohneNachdenken = !kontext.genau
             while (true) {
                 val hochladenText = when {
                     erstes -> "Wird hochgeladen$teil …"

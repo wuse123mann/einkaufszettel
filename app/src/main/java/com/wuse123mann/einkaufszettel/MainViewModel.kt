@@ -17,6 +17,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -31,6 +33,10 @@ data class ReviewItem(
     val kat: String,
     val unsicher: Boolean,
     val on: Boolean = true,
+    /** So hat die KI den Namen geliefert – zum Lernen, wenn der Nutzer ihn korrigiert. */
+    val original: String = name,
+    /** Wörtlich vom Zettel abgeschrieben. */
+    val gelesen: String = "",
 )
 
 sealed interface ScanState {
@@ -377,6 +383,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         speichern(items + Item(name = schoen, menge = menge, kat = katFuer(schoen, guessKat(schoen))))
+        wortschatzMerken(listOf(schoen))
     }
 
     fun shareText(): String {
@@ -399,6 +406,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
     }
 
+    // ---------- Lesen verbessern ----------
+
+    var genau by mutableStateOf(store.genau)
+        private set
+    var dokumentenscanner by mutableStateOf(store.dokumentenscanner)
+        private set
+    private var wortschatz: Map<String, Int> = store.wortschatz
+    private var korrekturen: Map<String, String> by mutableStateOf(store.korrekturen)
+    val anzahlKorrekturen: Int get() = korrekturen.size
+
+    fun updateGenau(v: Boolean) { genau = v; store.genau = v }
+    fun updateDokumentenscanner(v: Boolean) { dokumentenscanner = v; store.dokumentenscanner = v }
+
+    fun gelerntesVergessen() {
+        wortschatz = emptyMap(); store.wortschatz = wortschatz
+        korrekturen = emptyMap(); store.korrekturen = korrekturen
+        meldung = "Gelernte Wörter und Korrekturen gelöscht"
+    }
+
+    private fun lesekontext(genau: Boolean) = Lesekontext(
+        wortschatz = wortschatz.entries.sortedByDescending { it.value }.take(120).map { it.key },
+        korrekturen = korrekturen,
+        genau = genau,
+    )
+
+    private fun wortschatzMerken(namen: List<String>) {
+        if (namen.isEmpty()) return
+        val m = wortschatz.toMutableMap()
+        for (n in namen) {
+            val key = m.keys.firstOrNull { it.equals(n, ignoreCase = true) } ?: n
+            m[key] = (m[key] ?: 0) + 1
+        }
+        // auf die 400 häufigsten begrenzen
+        wortschatz = m.entries.sortedByDescending { it.value }.take(400).associate { it.key to it.value }
+        store.wortschatz = wortschatz
+    }
+
     fun startScan(uris: List<Uri>) {
         if (uris.isEmpty() || scan is ScanState.Loading || scan is ScanState.Review) return
         if (uris.size > MAX_BILDER) meldung = "Es werden nur die ersten $MAX_BILDER Bilder verwendet"
@@ -409,6 +453,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val gModell = modell
         val qKey = groqKey.trim()
         val qModell = groqModell
+        val genauModus = genau
+        val kontext = lesekontext(genauModus)
         scanJob = viewModelScope.launch {
             scan = ScanState.Loading(liste.size, emptyList(), gemini)
             scanStart = System.currentTimeMillis()
@@ -416,18 +462,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var t0 = System.currentTimeMillis()
             try {
                 val ctx = getApplication<Application>()
-                val bitmaps = withContext(Dispatchers.IO) { liste.map { Bilder.load(ctx, it, 1600) } }
+                val bitmaps = withContext(Dispatchers.IO) { liste.map { Bilder.load(ctx, it, 2048) } }
                 val thumbs = withContext(Dispatchers.Default) { bitmaps.map { Bilder.thumb(it).asImageBitmap() } }
                 scan = ScanState.Loading(liste.size, thumbs, gemini)
                 t0 = System.currentTimeMillis()
-                val erkannt = if (!gemini) OfflineLeser.read(bitmaps, ::melden) else {
+                val roh = if (!gemini) OfflineLeser.read(bitmaps, ::melden)
+                else if (genauModus && reihenfolge.size == 2) {
+                    // Modus „Genau“ mit beiden Schlüsseln: beide Dienste lesen gleichzeitig, dann abgleichen
+                    melden(Phase("Groq und Gemini lesen gleichzeitig …", 0.12f, 0.30f, 0f))
+                    val (g, q) = coroutineScope {
+                        val g = async { runCatching { Gemini.read(bitmaps, gKey, gModell, ::melden, kontext) } }
+                        val q = async { runCatching { Groq.read(bitmaps, qKey, qModell, {}, kontext) } }
+                        g.await() to q.await()
+                    }
+                    val gl = g.getOrNull()
+                    val ql = q.getOrNull()
+                    when {
+                        gl != null && ql != null -> zusammenfuehren(gl, ql)
+                        gl != null -> gl
+                        ql != null -> ql
+                        else -> throw (g.exceptionOrNull() ?: q.exceptionOrNull())!!
+                    }
+                } else {
                     var ergebnis: List<Erkannt>? = null
                     for ((i, d) in reihenfolge.withIndex()) {
                         try {
                             t0 = System.currentTimeMillis()
                             ergebnis = when (d) {
-                                Dienst.GROQ -> Groq.read(bitmaps, qKey, qModell, ::melden)
-                                else -> Gemini.read(bitmaps, gKey, gModell, ::melden)
+                                Dienst.GROQ -> Groq.read(bitmaps, qKey, qModell, ::melden, kontext)
+                                else -> Gemini.read(bitmaps, gKey, gModell, ::melden, kontext)
                             }
                             break
                         } catch (e: CancellationException) {
@@ -442,11 +505,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     ergebnis ?: emptyList()
                 }
+                val erkannt = korrekturenAnwenden(roh, kontext.korrekturen)
                 scan = if (erkannt.isEmpty()) {
                     ScanState.Fehler("Auf dem Bild wurde kein Text gefunden. Achte auf gutes Licht und fotografier den Zettel möglichst gerade von oben.")
                 } else {
                     ScanState.Review(
-                        erkannt.map { ReviewItem(name = it.name, menge = it.menge, kat = it.kat, unsicher = it.unsicher) },
+                        erkannt.map { ReviewItem(name = it.name, menge = it.menge, kat = it.kat, unsicher = it.unsicher, gelesen = it.gelesen) },
                         thumbs,
                         offline = !gemini,
                     )
@@ -491,6 +555,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             neu += Item(name = name, menge = r.menge.trim(), kat = katFuer(name, r.kat), unsicher = r.unsicher)
         }
         speichern(items + neu)
+        // Lernen: korrigierte Namen und häufige Artikel merken
+        // Nur echte Lesefehler lernen (ähnliche Schreibweise, z. B. „Gern“ → „Germ“) – keine bewusste
+        // Änderung wie „Milch“ → „Hafermilch“, sonst würde künftig jede Milch zur Hafermilch.
+        val neueKorrekturen = s.items.filter {
+            val alt = it.original.trim().lowercase()
+            val neuName = it.name.trim().lowercase()
+            it.on && neuName.isNotEmpty() && alt.isNotEmpty() && alt != neuName &&
+                !neuName.contains(alt) && !alt.contains(neuName) && aehnlichkeit(alt, neuName) >= 0.5
+        }
+        if (neueKorrekturen.isNotEmpty()) {
+            korrekturen = (korrekturen + neueKorrekturen.associate { it.original.trim().lowercase() to it.name.trim() })
+                .entries.toList().takeLast(150).associate { it.key to it.value }
+            store.korrekturen = korrekturen
+        }
+        wortschatzMerken(neu.map { it.name })
         scan = ScanState.Idle
         meldung = "${neu.size} Artikel hinzugefügt" + if (doppelt > 0) " · $doppelt waren schon drauf" else ""
     }
