@@ -42,6 +42,7 @@ Einkaufszettel ist eine Android-App, die deinen Zettel (oder mehrere) per KI lie
 |---|---|
 | 📷 **Scannen** | Zettel fotografieren oder bis zu 4 Bilder aus der Galerie hochladen – auch per „Teilen“ aus anderen Apps |
 | 🤖 **Drei Erkennungsdienste** | **Groq** (sehr schnell), **Gemini** (sehr genau), **Offline** (ohne Internet, direkt am Handy) – mit automatischer Ausweichlösung |
+| 🔍 **Gute Handschrifterkennung** | Dokumentenscanner (zuschneiden, entzerren), wörtliche Abschrift, österreichischer Wortschatz, lernt deine Artikel und Korrekturen, Lesemodus „Genau“ mit Abgleich zweier KIs |
 | ✏️ **Prüfen vor dem Übernehmen** | Schwer lesbare Wörter sind gelb markiert, Namen und Mengen lassen sich korrigieren |
 | 🗂️ **Nach Laufweg sortiert** | Liste nach Abteilungen in der Reihenfolge deines Geschäfts – Vorlage für **Hofer**, frei anpassbar |
 | 🧠 **Lernt dazu** | Schiebst du „Sauerrahm“ einmal zu „Milch & Käse“, landet er dort auch beim nächsten Scan |
@@ -100,6 +101,13 @@ Unter **⚙️ Einstellungen → Handschrifterkennung** wählst du, wer deine Ze
 4. In der App ins Feld **Gemini-API-Schlüssel** einfügen und **„Schlüssel testen“**.
 5. Oben **Gemini** auswählen (oder Groq lassen – dann ist Gemini die Ausweichlösung).
 
+### Lesemodus
+
+| Modus | Was passiert |
+|---|---|
+| **Schnell** (Standard) | Der gewählte Dienst liest, mit wenig „Nachdenken“ – meist wenige Sekunden |
+| **Genau** | Die KI liest sorgfältiger (mit Nachdenken). Sind **Groq- und Gemini-Schlüssel** eingetragen, lesen **beide gleichzeitig**; die Ergebnisse werden abgeglichen, Abweichungen und Einträge, die nur eine KI gesehen hat, sind gelb markiert. Dauert länger. |
+
 ### Für Fortgeschrittene
 
 Unter **Für Fortgeschrittene** lässt sich das Modell ändern. Standard:
@@ -121,6 +129,10 @@ Unter **Für Fortgeschrittene** lässt sich das Modell ändern. Standard:
 
 Neue Artikel landen immer in der **gerade geöffneten Liste**.
 
+**Dokumentenscanner:** „Fotografieren“ öffnet Googles Dokumentenscanner. Er erkennt den Zettel automatisch, schneidet ihn zu, entzerrt schräge Fotos und hellt ihn auf. Mehrere Seiten lassen sich nacheinander aufnehmen. Ohne Google-Play-Dienste (oder wenn unter *Einstellungen → Dokumentenscanner* ausgeschaltet) öffnet sich die normale Kamera.
+
+**Tipps für gute Erkennung:** Zettel flach hinlegen, bei hellem Licht ohne Schatten von oben fotografieren, den ganzen Zettel ins Bild nehmen.
+
 Während der Erkennung zeigt ein **Fortschrittsbalken** den aktuellen Schritt (*Bild wird vorbereitet → Wird hochgeladen → KI liest die Handschrift → Liste wird erstellt*), die Prozent und die vergangenen Sekunden. Muss die App neu versuchen oder auf ein anderes Modell bzw. den anderen Dienst ausweichen, steht das dort ebenfalls.
 
 <p align="center"><img src="docs/screenshots/04_laden.png" width="240" alt="Erkennung läuft"></p>
@@ -133,6 +145,10 @@ Bevor etwas auf die Liste kommt, siehst du alle erkannten Artikel:
 - **In ein Feld tippen**, um Name oder Menge zu korrigieren.
 - **Häkchen entfernen** = Artikel nicht übernehmen.
 - **„X übernehmen“** fügt sie zur Liste hinzu. Artikel, die schon offen auf der Liste stehen, werden nicht doppelt angelegt.
+
+Unter einem Eintrag steht **„Auf dem Zettel: …“**, wenn die KI etwas anderes gelesen als eingetragen hat – so siehst du, was wörtlich dastand.
+
+**Die App lernt mit:** Korrigierst du hier einen Lesefehler (z. B. „Gern“ → „Germ“), merkt sich die App das und korrigiert es beim nächsten Scan selbst. Außerdem bekommt die KI die Artikel mit, die du am häufigsten kaufst. Bewusste Änderungen („Milch“ → „Hafermilch“) werden nicht als Lesefehler gelernt. *Einstellungen → Gelerntes vergessen* setzt alles zurück.
 
 Die KI trennt Mengen vom Namen („2 l Milch“ → *Milch*, Menge *2 l*), korrigiert Rechtschreibung, ignoriert durchgestrichene Einträge und ordnet jeden Artikel einer Abteilung zu.
 
@@ -309,6 +325,7 @@ app/src/main/java/com/wuse123mann/einkaufszettel/
 ├── Store.kt            Speichern/Laden der Listen und Einstellungen (inkl. Übernahme alter Daten)
 ├── Recognizer.kt       Gemini-Anbindung, Prompt, Antwort-Auswertung, Offline-Leser (ML Kit), Bild laden
 ├── Hofer.kt            Hofer-Sortiment von hofer.at laden (Kategorieseiten, Bot-Schutz-Ausweich per WebView), Kacheln auslesen, Produkte zuordnen
+├── Lesehilfe.kt        Lesekontext (Wortschatz, Korrekturen), Abgleich zweier Lesungen, Ähnlichkeit
 ├── Groq.kt             Groq-Anbindung (Bildmodelle, max. 3 Bilder pro Anfrage, Modell-Ausweich)
 └── Netz.kt             HTTP über Cronet/OkHttp mit Upload-Fortschritt, Ausweich-DNS (DNS-over-HTTPS)
 
@@ -320,16 +337,18 @@ keystore/                                 Signierschlüssel (Repo muss privat bl
 
 ### Ablauf einer Erkennung
 
-1. Bilder laden und auf max. 1600 px verkleinern (`ImageDecoder`, EXIF-Drehung wird berücksichtigt), als JPEG (Qualität 80) kodieren.
-2. Dienst-Reihenfolge bestimmen: gewählter Dienst zuerst, der andere als Ausweich (nur wenn ein Schlüssel eingetragen ist). Ohne Schlüssel → offline.
-3. **Groq:** `POST /openai/v1/chat/completions` mit Text + Bildern (`image_url` als Data-URI), `response_format: json_object`, `reasoning_effort: none` (wird bei Ablehnung weggelassen). Mehr als 3 Bilder → mehrere Anfragen, Ergebnisse werden zusammengeführt.
-4. **Gemini:** `POST /v1beta/models/{modell}:generateContent` mit `inline_data`, `responseMimeType: application/json`, `thinkingLevel: low` (wird bei Ablehnung weggelassen). Kandidaten: eingestelltes Modell → `gemini-flash-latest` → `gemini-flash-lite-latest` → per `GET /v1beta/models` gefundene Flash-Modelle (neueste zuerst).
-5. Fehlerbehandlung: 5xx → ein weiterer Versuch nach Pause, dann nächstes Modell; 404/429 → nächstes Modell; Schlüssel-Fehler → sofort melden. Scheitert ein Dienst ganz, übernimmt der andere.
-6. Antwort als JSON auswerten:
+1. Bilder kommen vom ML-Kit-Dokumentenscanner (zugeschnitten, entzerrt) oder aus der Galerie, werden auf max. 2048 px verkleinert (`ImageDecoder`, EXIF-Drehung wird berücksichtigt) und als JPEG kodiert (Groq: max. 1600 px).
+2. Anweisung an die KI ([`Recognizer.kt`](app/src/main/java/com/wuse123mann/einkaufszettel/Recognizer.kt), [`Lesehilfe.kt`](app/src/main/java/com/wuse123mann/einkaufszettel/Lesehilfe.kt)): erst wörtlich abschreiben (`gelesen`), dann korrigieren; typische österreichische Wörter; die bis zu 120 häufigsten eigenen Artikel; bis zu 40 gelernte Korrekturen.
+3. Dienst-Reihenfolge bestimmen: gewählter Dienst zuerst, der andere als Ausweich (nur wenn ein Schlüssel eingetragen ist). Ohne Schlüssel → offline.
+4. **Groq:** `POST /openai/v1/chat/completions` mit Text + Bildern (`image_url` als Data-URI), `response_format: json_object`, `reasoning_effort: none` (wird bei Ablehnung weggelassen). Mehr als 3 Bilder → mehrere Anfragen, Ergebnisse werden zusammengeführt.
+5. **Gemini:** `POST /v1beta/models/{modell}:generateContent` mit `inline_data`, `responseMimeType: application/json`, `thinkingLevel: low` (wird bei Ablehnung weggelassen). Kandidaten: eingestelltes Modell → `gemini-flash-latest` → `gemini-flash-lite-latest` → per `GET /v1beta/models` gefundene Flash-Modelle (neueste zuerst).
+6. Fehlerbehandlung: 5xx → ein weiterer Versuch nach Pause, dann nächstes Modell; 404/429 → nächstes Modell; Schlüssel-Fehler → sofort melden. Scheitert ein Dienst ganz, übernimmt der andere.
+7. Antwort als JSON auswerten:
    ```json
-   {"items":[{"name":"Milch","menge":"2 l","kategorie":"Milch & Käse","unsicher":false}]}
+   {"items":[{"gelesen":"2l Milch","name":"Milch","menge":"2 l","kategorie":"Milch & Käse","unsicher":false}]}
    ```
-7. Abteilung: gemerkte Zuordnung des Nutzers > Vorschlag der KI > Stichwort-Raten.
+8. Gelernte Korrekturen anwenden; im Modus „Genau“ mit beiden Schlüsseln laufen Schritt 4 und 5 parallel und werden abgeglichen (Levenshtein-Ähnlichkeit).
+9. Abteilung: gemerkte Zuordnung des Nutzers > Vorschlag der KI > Stichwort-Raten.
 
 ### Netzwerk
 
@@ -358,7 +377,7 @@ Manche Handys bzw. Netze hatten Probleme, die Google-API zu erreichen (Zeitüber
 
 Hofer-Sortiment: `files/hofer.json` (`stand` + Produkte mit Name, Marke, Größe, Preis, Grundpreis, Abteilung, URL).
 
-Einstellungen (`SharedPreferences` „einstellungen“): `preiseAn`, `preisWahl` (JSON-Objekt *Artikelname → Hofer-Produkt-URL*), `dienst`, `groqKey`, `groqModell`, `apiKey` (Gemini), `modell`, `reihenfolge` (JSON-Array), `gelernteKategorien` (JSON-Objekt *Artikelname → Abteilung*), `aktiveListe`.
+Einstellungen (`SharedPreferences` „einstellungen“): `genau`, `dokumentenscanner`, `wortschatz` (JSON *Artikel → Anzahl*), `korrekturen` (JSON *falsch gelesen → richtig*), `preiseAn`, `preisWahl` (JSON-Objekt *Artikelname → Hofer-Produkt-URL*), `dienst`, `groqKey`, `groqModell`, `apiKey` (Gemini), `modell`, `reihenfolge` (JSON-Array), `gelernteKategorien` (JSON-Objekt *Artikelname → Abteilung*), `aktiveListe`.
 
 Ältere Daten werden beim Start automatisch übernommen: die frühere Einzel-Liste (`liste.json`) wird zur Liste „Einkaufsliste“, die alte Abteilung „Obst & Gemüse“ wird auf „Obst“ bzw. „Gemüse“ aufgeteilt.
 
@@ -401,4 +420,5 @@ Neu erzeugen: **Actions → Screenshots → Run workflow** (läuft außerdem aut
 | 1.0.14 | **Obst** und **Gemüse** getrennt |
 | 1.0.15 | **Mehrere Listen** |
 | 1.0.16+ | Dokumentation mit Screenshots, Screenshot-Test im Emulator |
-| neu | **Hofer-Preise** zu jedem Artikel, Summe, Produktwahl per Antippen |
+| 1.0.24 | **Hofer-Preise** zu jedem Artikel, Summe, Produktwahl per Antippen |
+| 1.0.25 | **Bessere Handschrifterkennung:** Dokumentenscanner, wörtliche Abschrift, Wortschatz, gelernte Korrekturen, Lesemodus „Genau“ |
