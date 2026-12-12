@@ -854,7 +854,6 @@ fun ScanSheet(vm: MainViewModel, onSettings: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = { if (!pruefen) vm.closeScan() },
         sheetState = sheetState,
-        sheetGesturesEnabled = s !is ScanState.Review,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
     ) {
         Column(
