@@ -843,10 +843,18 @@ private fun LeerZustand() {
 fun ScanSheet(vm: MainViewModel, onSettings: () -> Unit) {
     val s = vm.scan
     if (s is ScanState.Idle) return
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // In der Prüfansicht darf das Fenster nicht durch Wischen, Antippen daneben oder „Zurück“
+    // verschwinden: Wer in der Liste nach oben scrollt und weiterzieht, würde sonst alle
+    // erkannten Einträge verwerfen. Schließen nur über „Verwerfen“ bzw. „übernehmen“.
+    val pruefen by rememberUpdatedState(s is ScanState.Review)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { ziel -> !(pruefen && ziel == SheetValue.Hidden) },
+    )
     ModalBottomSheet(
-        onDismissRequest = { vm.closeScan() },
+        onDismissRequest = { if (!pruefen) vm.closeScan() },
         sheetState = sheetState,
+        sheetGesturesEnabled = s !is ScanState.Review,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
     ) {
         Column(
