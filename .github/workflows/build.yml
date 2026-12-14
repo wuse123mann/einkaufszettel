@@ -33,6 +33,7 @@ jobs:
         with:
           name: Einkaufszettel-v1.0.${{ github.run_number }}
           path: Einkaufszettel-v1.0.${{ github.run_number }}.apk
+          retention-days: 3
 
       - name: Release erstellen
         uses: softprops/action-gh-release@v2
